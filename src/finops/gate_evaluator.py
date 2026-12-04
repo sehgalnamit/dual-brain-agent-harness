@@ -87,9 +87,10 @@ class GateEvaluator:
         deprecation_filter_enforced: bool,
         rbac_enforced: bool,
         regression_pass_rate: float,
+        cache_hit_rate: float | None = None,
     ) -> GateReport:
         gates = [
-            self._gate1_business_value(pnl),
+            self._gate1_business_value(pnl, cache_hit_rate),
             self._gate2_kpi_integrity(acceptance_rate, qa_sample_rate),
             self._gate3_reliability(fallback_rate, system1_coverage),
             self._gate4_risk_compliance(deprecation_filter_enforced, rbac_enforced),
@@ -97,7 +98,7 @@ class GateEvaluator:
         ]
         return GateReport(gates=gates)
 
-    def _gate1_business_value(self, pnl: MonthlyPnL) -> GateResult:
+    def _gate1_business_value(self, pnl: MonthlyPnL, cache_hit_rate: float | None) -> GateResult:
         cfg = self.config.get("g1_business_value", {})
         floor = cfg.get("min_net_monthly_benefit_usd", 0)
         passed = pnl.net_monthly_benefit_usd >= floor and pnl.meets_payback_target
@@ -108,7 +109,15 @@ class GateEvaluator:
                 f"vs payback_target_usd={pnl.payback_target_usd:.2f}"
             ),
         ]
+        if cache_hit_rate is not None:
+            # Informational only (not a pass/fail threshold): a low rate on a System 2-heavy
+            # workload usually means variable AI spend is higher than it needs to be.
+            details.append(
+                f"cache_hit_rate={cache_hit_rate:.3f} (informational -- low rates inflate "
+                f"variable_ai_spend_usd above what cache-friendly prompt ordering would achieve)"
+            )
         return GateResult("G1", "Business Value & Payback", passed, details)
+
 
     def _gate2_kpi_integrity(self, acceptance_rate: float, qa_sample_rate: float) -> GateResult:
         cfg = self.config.get("g2_kpi_integrity", {})

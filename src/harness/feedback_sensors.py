@@ -21,6 +21,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from src.context.citation_verifier import CitationVerifier
 from src.context.kb_lifecycle import KBLifecycleFilter, KBLifecycleViolation
 
 __all__ = ["CriticResult", "FeedbackSensors"]
@@ -54,6 +55,7 @@ class FeedbackSensors:
             max_document_age_days=deprecation_cfg.get("max_document_age_days", 365),
             enforce=deprecation_cfg.get("enforce", True),
         )
+        self.citation_verifier = CitationVerifier()
 
     def evaluate(
         self,
@@ -67,7 +69,10 @@ class FeedbackSensors:
             output: the candidate response, expected to contain at least
                 ``confidence`` (float) and ``cited_documents`` (list of
                 ``KBDocument``), plus whatever action-specific fields the
-                caller wants validated.
+                caller wants validated. Optionally include ``citations``: a
+                list of ``{"doc_id": str, "quoted_span": str}`` dicts to
+                enable citation-span verification against the matching
+                document in ``cited_documents``.
             context: the request's fact sheet / route decision, used to
                 cross-check the output is consistent with the matched route.
             attempt: 0-based retry attempt number, used to cap retries.
@@ -81,11 +86,24 @@ class FeedbackSensors:
         if confidence is None or confidence < self.min_confidence:
             violations.append(f"confidence {confidence!r} below floor {self.min_confidence}")
 
-        for doc in output.get("cited_documents", []):
+        cited_documents = output.get("cited_documents", [])
+        for doc in cited_documents:
             try:
                 self.kb_lifecycle.assert_citable(doc)
             except KBLifecycleViolation as exc:
                 violations.append(str(exc))
+
+        docs_by_id = {doc.doc_id: doc for doc in cited_documents}
+        for citation in output.get("citations", []):
+            doc = docs_by_id.get(citation.get("doc_id"))
+            if doc is None:
+                violations.append(
+                    f"citation references doc_id {citation.get('doc_id')!r} not present in cited_documents"
+                )
+                continue
+            result = self.citation_verifier.verify(citation.get("quoted_span", ""), doc)
+            if not result.verified:
+                violations.append(result.reason)
 
         expected_action = context.get("expected_action")
         actual_action = output.get("action")

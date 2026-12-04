@@ -36,7 +36,9 @@ policy:
       - name: operator
         allowed_tools: [lookup_record]
       - name: senior_operator
-        allowed_tools: [lookup_record, approve_action, override_flag]
+        # memory_read/memory_write are only needed if you configure an
+        # AgentHarness(long_term_memory=...) store (src/context/long_term_memory.py).
+        allowed_tools: [lookup_record, approve_action, override_flag, memory_read, memory_write]
   deprecation:
     enforce: true
     max_document_age_days: 365   # Documents older than this are excluded unless superseded=false
@@ -61,6 +63,25 @@ routing:
       - "risk_score >= 0.5"
     provider: local_stub          # local_stub | litellm:<model-name>
     max_retries: 2
+    # Optional: extended-thinking budget + effort (src/providers/base.py). Omit both to
+    # let the provider use its own default. Changing either between otherwise-identical
+    # requests invalidates the (simulated or real) prompt cache.
+    # thinking_budget_tokens: 2000
+    # effort: medium               # low | medium | high
+
+harness:
+  # Optional: session-level circuit breaker, independent of feedback_sensors' per-request
+  # retry cap (src/harness/loop_governor.py). Omit this whole section to use the defaults
+  # (50 hops / $50 / 30s) -- it is always active, just generously bounded by default.
+  loop_governor:
+    max_system2_hops_per_session: 20
+    max_cumulative_cost_usd_per_session: 5.0
+    max_wall_clock_seconds_per_request: 15.0
+  # Optional: Claude-style context editing (src/context/memory_manager.py). Leave
+  # trigger_tokens unset/0 to disable -- off by default so it never surprises a cloner.
+  # context_editing:
+  #   trigger_tokens: 2000
+  #   keep_last: 3
 
 finops:
   baseline_handling_minutes: 8.0            # Fully-manual handling time today
@@ -72,6 +93,14 @@ finops:
   variable_cost_per_request_usd: 0.03       # LLM + retrieval + retries + QA sampling
   fixed_monthly_platform_cost_usd: 10000    # Hosting, eval suite, observability, governance
   realization_rate: 0.6                     # Share of freed capacity converted to cash/contribution
+  # Optional: granular per-1K-token pricing (src/finops/meter.py). When present, this
+  # replaces variable_cost_per_request_usd above for System 2 requests and makes your
+  # cache hit rate show up as real dollars in reports/gate_report.md.
+  # token_pricing:
+  #   input_usd_per_1k: 0.003
+  #   output_usd_per_1k: 0.015
+  #   cache_write_usd_per_1k: 0.00375
+  #   cache_read_usd_per_1k: 0.0003
 
 gates:
   g1_business_value:

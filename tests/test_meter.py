@@ -1,9 +1,18 @@
 from __future__ import annotations
 
-from src.finops.meter import RequestTelemetry, UnitEconomicsMeter
+import pytest
+
+from src.finops.meter import RequestTelemetry, UnitEconomicsMeter, estimate_variable_cost_usd
 
 
-def _telemetry(system="system1", fallback=False, handling_minutes=5.5, variable_cost=0.004):
+def _telemetry(
+    system="system1",
+    fallback=False,
+    handling_minutes=5.5,
+    variable_cost=0.004,
+    cache_creation_tokens=0,
+    cache_read_tokens=0,
+):
     return RequestTelemetry(
         request_id="r1",
         system=system,
@@ -14,6 +23,8 @@ def _telemetry(system="system1", fallback=False, handling_minutes=5.5, variable_
         fallback_to_human=fallback,
         handling_minutes=handling_minutes,
         variable_cost_usd=variable_cost,
+        cache_creation_tokens=cache_creation_tokens,
+        cache_read_tokens=cache_read_tokens,
     )
 
 
@@ -81,3 +92,53 @@ def test_write_telemetry_log_creates_jsonl_file(tmp_path):
     lines = out_path.read_text(encoding="utf-8").strip().splitlines()
     assert len(lines) == 1
     assert "r1" in lines[0]
+
+
+def test_cache_hit_rate_with_no_records_is_zero():
+    meter = UnitEconomicsMeter({})
+    assert meter.cache_hit_rate() == 0.0
+
+
+def test_cache_hit_rate_computed_correctly():
+    meter = UnitEconomicsMeter({})
+    meter.record(_telemetry(cache_creation_tokens=100, cache_read_tokens=0))
+    meter.record(_telemetry(cache_creation_tokens=0, cache_read_tokens=300))
+    # 300 read out of 400 total cache-eligible tokens
+    assert meter.cache_hit_rate() == 0.75
+
+
+def test_estimate_variable_cost_usd_flat_fallback_system2():
+    config = {"variable_cost_per_request_usd": 0.10}
+    assert estimate_variable_cost_usd(config, system="system2") == 0.10
+
+
+def test_estimate_variable_cost_usd_flat_fallback_system1_is_10_percent():
+    config = {"variable_cost_per_request_usd": 0.10}
+    assert estimate_variable_cost_usd(config, system="system1") == pytest.approx(0.01)
+
+
+def test_estimate_variable_cost_usd_with_token_pricing():
+    config = {
+        "token_pricing": {
+            "input_usd_per_1k": 0.003,
+            "output_usd_per_1k": 0.015,
+            "cache_write_usd_per_1k": 0.00375,
+            "cache_read_usd_per_1k": 0.0003,
+        }
+    }
+    cost = estimate_variable_cost_usd(
+        config,
+        system="system2",
+        input_tokens=1000,
+        output_tokens=1000,
+        cache_creation_tokens=1000,
+        cache_read_tokens=1000,
+    )
+    assert cost == pytest.approx(0.003 + 0.015 + 0.00375 + 0.0003)
+
+
+def test_estimate_variable_cost_usd_cache_read_is_cheaper_than_fresh_input():
+    config = {"token_pricing": {"input_usd_per_1k": 0.003, "cache_read_usd_per_1k": 0.0003}}
+    fresh_cost = estimate_variable_cost_usd(config, system="system2", input_tokens=1000)
+    cached_cost = estimate_variable_cost_usd(config, system="system2", cache_read_tokens=1000)
+    assert cached_cost < fresh_cost

@@ -66,6 +66,16 @@ def test_evaluate_flags_action_mismatch_with_route(domain_config):
     assert any("does not match" in v for v in result.violations)
 
 
+def _fresh_doc():
+    return KBDocument(
+        doc_id="KB-FRESH",
+        content="The policy excludes flood damage under section 4.",
+        effective_date=date.today(),
+        provenance="test",
+        deprecated=False,
+    )
+
+
 def test_simulate_approve_all_bypasses_every_check(domain_config):
     sensors = FeedbackSensors(domain_config, simulate_approve_all=True)
     result = sensors.evaluate(
@@ -76,3 +86,49 @@ def test_simulate_approve_all_bypasses_every_check(domain_config):
     assert result.passed is True
     assert result.violations == []
     assert result.should_fallback_to_human is False
+
+
+def test_evaluate_passes_for_verified_citation_span(domain_config):
+    sensors = FeedbackSensors(domain_config)
+    doc = _fresh_doc()
+    result = sensors.evaluate(
+        {
+            "confidence": 0.9,
+            "cited_documents": [doc],
+            "citations": [{"doc_id": doc.doc_id, "quoted_span": "the policy excludes flood damage"}],
+        },
+        {},
+        attempt=0,
+    )
+    assert result.passed is True
+
+
+def test_evaluate_flags_fabricated_citation_span(domain_config):
+    sensors = FeedbackSensors(domain_config)
+    doc = _fresh_doc()
+    result = sensors.evaluate(
+        {
+            "confidence": 0.9,
+            "cited_documents": [doc],
+            "citations": [{"doc_id": doc.doc_id, "quoted_span": "the policy covers flood damage in full"}],
+        },
+        {},
+        attempt=0,
+    )
+    assert result.passed is False
+    assert any("fabricated citation" in v for v in result.violations)
+
+
+def test_evaluate_flags_citation_referencing_unknown_doc_id(domain_config):
+    sensors = FeedbackSensors(domain_config)
+    result = sensors.evaluate(
+        {
+            "confidence": 0.9,
+            "cited_documents": [],
+            "citations": [{"doc_id": "KB-NOT-CITED", "quoted_span": "anything at all"}],
+        },
+        {},
+        attempt=0,
+    )
+    assert result.passed is False
+    assert any("not present in cited_documents" in v for v in result.violations)

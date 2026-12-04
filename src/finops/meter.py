@@ -11,16 +11,23 @@ Mirrors the article's P&L table exactly:
   4. Variable AI Spend           = volume * variable_cost_per_request
   5. Fixed AI Platform Spend     = fixed_monthly_platform_cost
   Net Monthly Benefit = Realized Cash Savings + Incremental Contribution - Variable - Fixed
+
+Also tracks prompt-cache telemetry (``cache_creation_tokens``/``cache_read_tokens``,
+mirroring Claude's ``cache_creation_input_tokens``/``cache_read_input_tokens`` usage
+fields -- see https://platform.claude.com/docs/en/build-with-claude/extended-thinking)
+so the cache hit rate -- one of the largest real-world cost levers most PoCs never
+measure -- is visible in the FinOps numbers rather than silently absent.
 """
 
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-__all__ = ["MonthlyPnL", "RequestTelemetry", "UnitEconomicsMeter"]
+__all__ = ["MonthlyPnL", "RequestTelemetry", "UnitEconomicsMeter", "estimate_variable_cost_usd"]
 
 
 @dataclass
@@ -34,6 +41,43 @@ class RequestTelemetry:
     fallback_to_human: bool
     handling_minutes: float
     variable_cost_usd: float
+    cache_creation_tokens: int = 0
+    cache_read_tokens: int = 0
+
+
+def estimate_variable_cost_usd(
+    finops_config: Mapping[str, Any],
+    *,
+    system: str,
+    input_tokens: int = 0,
+    output_tokens: int = 0,
+    cache_creation_tokens: int = 0,
+    cache_read_tokens: int = 0,
+) -> float:
+    """Estimate the variable AI cost of one request.
+
+    If ``finops_config["token_pricing"]`` is present, cost is computed from granular
+    per-1K-token prices (``input_usd_per_1k`` / ``output_usd_per_1k`` /
+    ``cache_write_usd_per_1k`` / ``cache_read_usd_per_1k``), matching how frontier
+    providers actually bill -- cache reads at a steep discount versus fresh input
+    tokens. ``output_tokens`` already includes any thinking/reasoning tokens (see
+    ``src/providers/base.py``), so they are never double-counted here.
+
+    Falls back to the flat ``variable_cost_per_request_usd`` when no granular
+    pricing is configured, with System 1 billed at 10% of that flat rate to reflect
+    its near-zero deterministic-rule cost (no model call is made on that path).
+    """
+    pricing = finops_config.get("token_pricing")
+    if not pricing:
+        flat = finops_config.get("variable_cost_per_request_usd", 0.0)
+        return flat * 0.1 if system == "system1" else flat
+
+    return (
+        (input_tokens / 1000.0) * pricing.get("input_usd_per_1k", 0.0)
+        + (output_tokens / 1000.0) * pricing.get("output_usd_per_1k", 0.0)
+        + (cache_creation_tokens / 1000.0) * pricing.get("cache_write_usd_per_1k", 0.0)
+        + (cache_read_tokens / 1000.0) * pricing.get("cache_read_usd_per_1k", 0.0)
+    )
 
 
 @dataclass
@@ -64,6 +108,19 @@ class UnitEconomicsMeter:
 
     def record(self, telemetry: RequestTelemetry) -> None:
         self._records.append(telemetry)
+
+    def cache_hit_rate(self) -> float:
+        """Share of cache-eligible input tokens served from cache rather than freshly billed.
+
+        Mirrors Claude's ``cache_read_input_tokens / (cache_read_input_tokens +
+        cache_creation_input_tokens)`` -- a near-zero rate usually means either no
+        caching is configured, or something (changing thinking budget/effort, volatile
+        context ordering) is invalidating the cache breakpoint on every request.
+        """
+        total = sum(r.cache_creation_tokens + r.cache_read_tokens for r in self._records)
+        if total == 0:
+            return 0.0
+        return sum(r.cache_read_tokens for r in self._records) / total
 
     @property
     def records(self) -> list[RequestTelemetry]:

@@ -181,3 +181,37 @@ def test_report_write_creates_both_files(tmp_path):
     report.write(json_path, md_path)
     assert json_path.exists()
     assert md_path.exists()
+
+
+def test_cache_hit_rate_is_informational_only_does_not_affect_pass_fail():
+    evaluator = GateEvaluator(GATES_CONFIG)
+    low_cache = evaluator.evaluate(
+        pnl=_pnl(net_benefit=200000, meets_payback=True),
+        fallback_rate=0.1,
+        system1_coverage=0.75,
+        acceptance_rate=0.9,
+        qa_sample_rate=0.05,
+        deprecation_filter_enforced=True,
+        rbac_enforced=True,
+        regression_pass_rate=1.0,
+        cache_hit_rate=0.02,
+    )
+    g1 = next(g for g in low_cache.gates if g.gate_id == "G1")
+    assert g1.passed is True  # cache hit rate never gates pass/fail
+    assert any("cache_hit_rate=0.020" in d for d in g1.details)
+
+
+def test_cache_hit_rate_omitted_produces_no_extra_detail_line():
+    evaluator = GateEvaluator(GATES_CONFIG)
+    report = evaluator.evaluate(
+        pnl=_pnl(),
+        fallback_rate=0.1,
+        system1_coverage=0.75,
+        acceptance_rate=0.9,
+        qa_sample_rate=0.05,
+        deprecation_filter_enforced=True,
+        rbac_enforced=True,
+        regression_pass_rate=1.0,
+    )
+    g1 = next(g for g in report.gates if g.gate_id == "G1")
+    assert not any("cache_hit_rate" in d for d in g1.details)

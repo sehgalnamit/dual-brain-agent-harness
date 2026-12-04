@@ -4,7 +4,8 @@
 # Every section here maps 1:1 to a module in src/:
 #   ontology.*   -> src/context/semantic_compiler.py
 #   policy.*     -> src/context/kb_lifecycle.py, src/harness/feedforward_guards.py
-#   routing.*    -> src/harness/router.py
+#   routing.*    -> src/harness/router.py, src/providers/base.py (thinking budget/effort)
+#   harness.*    -> src/harness/loop_governor.py, src/context/memory_manager.py (context editing)
 #   finops.*     -> src/finops/meter.py
 #   gates.*      -> src/finops/gate_evaluator.py
 # =============================================================================
@@ -39,9 +40,9 @@ policy:
       - name: claims_adjuster
         allowed_tools: [lookup_policy, lookup_claim_history, calculate_reserve, draft_decision]
       - name: senior_adjuster
-        allowed_tools: [lookup_policy, lookup_claim_history, calculate_reserve, draft_decision, approve_payout, override_fraud_flag]
+        allowed_tools: [lookup_policy, lookup_claim_history, calculate_reserve, draft_decision, approve_payout, override_fraud_flag, memory_read, memory_write]
       - name: system
-        allowed_tools: [lookup_policy, lookup_claim_history, calculate_reserve, draft_decision, auto_approve, auto_deny]
+        allowed_tools: [lookup_policy, lookup_claim_history, calculate_reserve, draft_decision, auto_approve, auto_deny, memory_read, memory_write]
   deprecation:
     enforce: true
     max_document_age_days: 365
@@ -73,6 +74,23 @@ routing:
       - "amount_claimed > 50000"
     provider: local_stub
     max_retries: 2
+    # Extended-thinking budget + effort (see src/providers/base.py). Changing either
+    # between otherwise-identical requests invalidates the simulated prompt cache below.
+    thinking_budget_tokens: 2000
+    effort: medium
+
+harness:
+  # Session-level circuit breaker, independent of feedback_sensors' per-request retry cap
+  # (see src/harness/loop_governor.py).
+  loop_governor:
+    max_system2_hops_per_session: 20
+    max_cumulative_cost_usd_per_session: 5.0
+    max_wall_clock_seconds_per_request: 15.0
+  # Claude-style context editing: clear older tool results once accumulated tokens cross
+  # trigger_tokens, keeping the most recent keep_last (see src/context/memory_manager.py).
+  context_editing:
+    trigger_tokens: 2000
+    keep_last: 3
 
 finops:
   baseline_handling_minutes: 8.0
@@ -84,6 +102,14 @@ finops:
   variable_cost_per_request_usd: 0.04
   fixed_monthly_platform_cost_usd: 18000
   realization_rate: 0.65
+  # Optional granular per-1K-token pricing (Claude Sonnet-like rates, for illustration).
+  # When present, this overrides variable_cost_per_request_usd above for System 2 requests
+  # and makes the cache_hit_rate in reports/gate_report.md reflect real $ impact.
+  token_pricing:
+    input_usd_per_1k: 0.003
+    output_usd_per_1k: 0.015
+    cache_write_usd_per_1k: 0.00375
+    cache_read_usd_per_1k: 0.0003
 
 gates:
   g1_business_value:

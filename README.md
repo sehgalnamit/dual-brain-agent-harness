@@ -68,6 +68,26 @@ flowchart TD
 | `src/context/semantic_compiler.py` (ontology, progressive disclosure) | [Bridging Systems and Intelligence: Ontologies, Semantic Layers, Data Products, and UDP 2.0 in BFSI](https://articles.namitsehgal.com/bridging-systems-and-intelligence-ontologies-semantic-layers-data-products-and-udp-2-0-in-bfsi) |
 | `src/finops/meter.py` & `src/finops/gate_evaluator.py` | [From AI PoC to P&L Scale: Unit Economics, Fallback Math, and Product Evaluation Gates](https://articles.namitsehgal.com/from-ai-poc-to-p-l-scale-unit-economics-fallback-math-and-product-evaluation-gates) |
 
+## Claude-inspired governance & context features
+
+Beyond the three core layers above, this repo also implements the
+production-grade agent patterns Anthropic has published for Claude --
+not as copies of Claude's APIs, but as the equivalent deterministic,
+offline-testable mechanism inside *this* harness:
+
+| Feature | Module | Mirrors (Anthropic/Claude) |
+|---|---|---|
+| Prompt-cache-aware FinOps metering | `src/finops/meter.py` (`estimate_variable_cost_usd`, `UnitEconomicsMeter.cache_hit_rate`) | [Prompt caching & extended thinking](https://platform.claude.com/docs/en/build-with-claude/extended-thinking) -- cache reads bill at a steep discount; changing thinking budget/effort invalidates the cache |
+| Session-level loop governor | `src/harness/loop_governor.py` | Claude Code's bounded sub-agent delegation depth + context budget management |
+| Long-term memory + context editing | `src/context/long_term_memory.py`, `src/context/memory_manager.py` | [Context editing & the `memory` tool](https://platform.claude.com/docs/en/build-with-claude/context-editing) |
+| Agent Skills-style domain packs | `src/context/skill_loader.py`, `configs/skills/*/SKILL.md` | [Agent Skills](https://www.anthropic.com/research/equipping-agents-for-the-real-world-with-agent-skills) progressive disclosure |
+| Formal workflow-pattern library | `src/harness/workflow_patterns.py` | [Building Effective Agents](https://www.anthropic.com/research/building-effective-agents) (prompt chaining, parallelization, orchestrator-workers; routing/evaluator-optimizer already live in `router.py`/`feedback_sensors.py`) |
+| MCP tool adapter | `src/providers/mcp_adapter.py` | Claude's [MCP connector](https://claude.com/resources/articles/agent-capabilities-api) -- every MCP tool call still passes through `feedforward_guards` RBAC |
+| Thinking-budget governance | `src/providers/base.py`, `routing.system2.thinking_budget_tokens`/`effort` | [Extended thinking](https://platform.claude.com/docs/en/build-with-claude/extended-thinking) `budget_tokens`/effort controls |
+| Citation-span verification | `src/context/citation_verifier.py` | [Citations](https://platform.claude.com/docs/en/build-with-claude/citations) -- grounds every citation in an exact source span, catching fabricated quotes |
+
+See [AGENTS.md](AGENTS.md) for how each of these plugs into the request path.
+
 ## Repository structure
 
 ```
@@ -75,13 +95,16 @@ dual-brain-agent-harness/
 ├── AGENTS.md                        # Concise agent map & architectural invariants
 ├── configs/
 │   ├── domain_insurance_claims.yaml # Worked example (default domain)
-│   └── domain_template.yaml         # 5-Minute Customizer -- copy & edit for your domain
+│   ├── domain_template.yaml         # 5-Minute Customizer -- copy & edit for your domain
+│   └── skills/                      # Agent Skills-style domain packs (SKILL.md + reference.md)
 ├── src/
 │   ├── common/                      # safe_eval.py (restricted rule grammar), domain_config.py
-│   ├── context/                     # semantic_compiler, memory_manager, kb_lifecycle
-│   ├── harness/                     # router, feedforward_guards, feedback_sensors, orchestrator
+│   ├── context/                     # semantic_compiler, memory_manager, kb_lifecycle,
+│   │                                 # long_term_memory, skill_loader, citation_verifier
+│   ├── harness/                     # router, feedforward_guards, feedback_sensors, orchestrator,
+│   │                                 # loop_governor, workflow_patterns
 │   ├── finops/                      # meter, gate_evaluator
-│   ├── providers/                   # base, local_stub, litellm_provider, registry
+│   ├── providers/                   # base, local_stub, litellm_provider, mcp_adapter, registry
 │   ├── api/main.py                  # FastAPI surface
 │   └── cli.py                       # `python -m src.cli demo ...`
 ├── evals/
@@ -185,6 +208,60 @@ five independent gates before declaring a use case scale-ready:
 > see the module docstring in [evals/gate_runner.py](evals/gate_runner.py).
 > Wire real production telemetry before using this for an actual go/no-go call.
 
+Gate 1's details also surface `cache_hit_rate` (informational, see above) --
+a low rate on a System 2-heavy workload is usually the fastest lever to pull
+before touching anything else.
+
+## Session-level loop governance
+
+`src/harness/loop_governor.py` is a circuit breaker independent of
+`feedback_sensors.py`'s per-request retry cap: it bounds a *session's*
+cumulative System 2 hops and cost, and each request's wall-clock time,
+mirroring how Claude Code hard-caps sub-agent delegation depth rather than
+relying only on per-call retry logic. It is always active (generous
+defaults: 50 hops / $50 / 30s) -- override it per-domain under
+`harness.loop_governor` in your config, or pass a custom
+`LoopGovernor` into `AgentHarness`. A budget breach never raises into the
+request path; it fails safe to human review, exactly like any other
+feedback-sensor fallback.
+
+## Long-term memory, context editing, and Agent Skills
+
+- **Long-term memory** (`src/context/long_term_memory.py`): an optional,
+  sandboxed, cross-session file store -- pass `long_term_memory=` to
+  `AgentHarness` and call `harness.memory_write(role, path, content)` /
+  `harness.memory_read(role, path)`, both RBAC-gated like any other tool.
+- **Context editing** (`src/context/memory_manager.py`): set
+  `harness.context_editing.trigger_tokens` in a domain config to clear
+  older tool-call results once accumulated tokens cross that threshold
+  (keeping the most recent `keep_last`). If a `long_term_memory` store is
+  configured, cleared results are snapshotted there first.
+- **Agent Skills** (`src/context/skill_loader.py` + `configs/skills/`): ship
+  a domain as a `SKILL.md` pack with a 2-3 level progressive disclosure
+  (frontmatter -> body -> bundled reference files). Pass
+  `skill_loader=SkillLoader("configs/skills")` to `AgentHarness` and it will
+  lazily pull in a skill's `reference.md` only when a query matches that
+  skill's description.
+
+## Workflow patterns
+
+`src/harness/workflow_patterns.py` names and implements Anthropic's five
+canonical agent-workflow patterns from
+[Building Effective Agents](https://www.anthropic.com/research/building-effective-agents):
+**routing** (`router.py`) and **evaluator-optimizer** (`feedback_sensors.py`'s
+retry loop) already live elsewhere in this repo; `prompt_chain`,
+`parallel_fanout`, and `orchestrator_workers` are generic, LLM-independent
+primitives you can compose for the other three.
+
+## MCP tool adapter
+
+`src/providers/mcp_adapter.py` lets System 2 call tools on any remote MCP
+server -- the same protocol this repo's own tooling runs on -- while every
+call still passes through `feedforward_guards.check_rbac` first, exactly
+like a native tool. See the module docstring for the optional `mcp` package
+install (`pip install mcp`) needed only for the real stdio-transport helper;
+the RBAC-gating logic itself has zero dependency on it.
+
 ## Testing
 
 ```bash
@@ -193,7 +270,9 @@ make lint              # ruff check src evals tests
 ```
 
 Every `src/` module has a matching `tests/test_<module>.py`; the full suite
-runs fully offline (the default `local_stub` provider makes zero network calls).
+(160+ tests) runs fully offline (the default `local_stub` provider makes
+zero network calls, and `litellm`/`mcp` optional-dependency code paths are
+either skipped or tested against fakes when not installed).
 
 ## License
 

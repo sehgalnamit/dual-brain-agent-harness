@@ -130,5 +130,6 @@ def gate_report() -> dict[str, Any]:
         deprecation_filter_enforced=harness.kb_lifecycle.enforce,
         rbac_enforced=True,
         regression_pass_rate=1.0,
+        cache_hit_rate=harness.meter.cache_hit_rate(),
     )
     return report.to_dict()

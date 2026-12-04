@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import time
 
-from src.providers.base import LLMResponse
+from src.providers.base import Effort, LLMResponse
 
 __all__ = ["LiteLLMProvider"]
 
@@ -38,12 +38,29 @@ class LiteLLMProvider:
         self.model = model
         self.name = f"litellm:{model}"
 
-    def complete(self, prompt: str, *, max_tokens: int = 512) -> LLMResponse:
+    def complete(
+        self,
+        prompt: str,
+        *,
+        max_tokens: int = 512,
+        thinking_budget_tokens: int | None = None,
+        effort: Effort | None = None,
+    ) -> LLMResponse:
         start = time.perf_counter()
+
+        kwargs: dict = {}
+        if thinking_budget_tokens is not None:
+            # Forwarded best-effort: supported by Anthropic/Claude models via LiteLLM; other
+            # vendors may ignore or reject it depending on LiteLLM's provider mapping.
+            kwargs["thinking"] = {"type": "enabled", "budget_tokens": thinking_budget_tokens}
+        if effort is not None:
+            kwargs["reasoning_effort"] = effort
+
         response = self._litellm.completion(
             model=self.model,
             messages=[{"role": "user", "content": prompt}],
             max_tokens=max_tokens,
+            **kwargs,
         )
         elapsed_ms = (time.perf_counter() - start) * 1000
 
@@ -58,4 +75,6 @@ class LiteLLMProvider:
             thinking_tokens=reasoning_details.get("reasoning_tokens", 0),
             latency_ms=elapsed_ms,
             model=self.model,
+            cache_creation_tokens=usage.get("cache_creation_input_tokens", 0) or 0,
+            cache_read_tokens=usage.get("cache_read_input_tokens", 0) or 0,
         )

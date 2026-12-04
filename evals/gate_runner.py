@@ -76,6 +76,7 @@ def run_gate_report(domain_path: str) -> dict:
         deprecation_filter_enforced=harness.kb_lifecycle.enforce,
         rbac_enforced=rbac_enforced,
         regression_pass_rate=regression_summary["pass_rate"],
+        cache_hit_rate=harness.meter.cache_hit_rate(),
     )
     return {"report": report, "pnl": pnl, "regression_summary": regression_summary}
 
