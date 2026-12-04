@@ -1,0 +1,101 @@
+# =============================================================================
+# domain_insurance_claims.yaml
+# Worked example: Insurance Claims Triage (default domain adapter).
+# Every section here maps 1:1 to a module in src/:
+#   ontology.*   -> src/context/semantic_compiler.py
+#   policy.*     -> src/context/kb_lifecycle.py, src/harness/feedforward_guards.py
+#   routing.*    -> src/harness/router.py
+#   finops.*     -> src/finops/meter.py
+#   gates.*      -> src/finops/gate_evaluator.py
+# =============================================================================
+
+domain:
+  id: insurance_claims
+  name: "Insurance Claims Triage"
+  description: >
+    Pluggable domain adapter for regulated P&C / health insurance claims intake,
+    fraud screening, and adjuster triage.
+
+ontology:
+  objects:
+    - name: Claim
+      fields: [claim_id, policy_id, claimant_id, loss_date, filed_date, claim_type, amount_claimed, fraud_score, status]
+    - name: Policy
+      fields: [policy_id, policyholder_id, coverage_type, limit, deductible, effective_date, expiry_date, active]
+    - name: Claimant
+      fields: [claimant_id, name, prior_claims_count, risk_flags]
+  relationships:
+    - "Claim belongs_to Policy"
+    - "Claim filed_by Claimant"
+  business_rules:
+    - id: BR-001
+      description: "A claim is high_priority when amount_claimed > 50000 or claim_type in [fatality, total_loss]."
+    - id: BR-002
+      description: "A claim is ambiguous_coverage when claim_type is not explicitly listed in the policy's coverage_type."
+
+policy:
+  rbac:
+    roles:
+      - name: claims_adjuster
+        allowed_tools: [lookup_policy, lookup_claim_history, calculate_reserve, draft_decision]
+      - name: senior_adjuster
+        allowed_tools: [lookup_policy, lookup_claim_history, calculate_reserve, draft_decision, approve_payout, override_fraud_flag]
+      - name: system
+        allowed_tools: [lookup_policy, lookup_claim_history, calculate_reserve, draft_decision, auto_approve, auto_deny]
+  deprecation:
+    enforce: true
+    max_document_age_days: 365
+
+routing:
+  system1:
+    # Deterministic, sub-second rules. First match wins. Evaluated via src/common/safe_eval.py
+    # against the structured fact sheet extracted from the request -- never against free text.
+    rules:
+      - id: R1-auto-approve-small-clean
+        condition: "amount_claimed <= 1000 and fraud_score < 0.2 and policy_active == True"
+        action: auto_approve
+      - id: R1-auto-deny-inactive-policy
+        condition: "policy_active == False"
+        action: auto_deny
+      - id: R1-auto-deny-expired-filing
+        condition: "days_since_loss > 365"
+        action: auto_deny
+    semantic_cache:
+      enabled: true
+      similarity_threshold: 0.92
+      max_entries: 2000
+  system2:
+    # Any one of these booleans (computed on the fact sheet) forces escalation to the
+    # frontier-reasoning path, regardless of System 1 rule outcomes.
+    escalate_when:
+      - "ambiguous_coverage == True"
+      - "fraud_score >= 0.2 and fraud_score < 0.8"
+      - "amount_claimed > 50000"
+    provider: local_stub
+    max_retries: 2
+
+finops:
+  baseline_handling_minutes: 8.0
+  ai_assisted_handling_minutes: 5.5
+  loaded_cost_per_agent_minute_usd: 0.95
+  monthly_volume: 20000
+  one_time_investment_usd: 600000
+  payback_months: 4
+  variable_cost_per_request_usd: 0.04
+  fixed_monthly_platform_cost_usd: 18000
+  realization_rate: 0.65
+
+gates:
+  g1_business_value:
+    min_net_monthly_benefit_usd: 150000
+  g2_kpi_integrity:
+    max_acceptance_rate_without_qa: 0.97
+    min_qa_sample_rate: 0.05
+  g3_reliability:
+    max_fallback_rate: 0.35
+    min_system1_coverage: 0.65
+  g4_risk_compliance:
+    require_deprecation_filter: true
+    require_rbac_enforcement: true
+  g5_scale_readiness:
+    min_regression_pass_rate: 0.95

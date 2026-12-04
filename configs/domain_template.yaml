@@ -1,0 +1,89 @@
+# =============================================================================
+# domain_template.yaml
+# The "5-Minute Customizer": copy this file, fill in your own domain, and run
+#   make demo DOMAIN=configs/domain_<yours>.yaml
+#   make gate-report DOMAIN=configs/domain_<yours>.yaml
+# No code changes are required to swap FinTech / Healthcare / Enterprise Support
+# / Insurance in -- every layer (context, harness, finops) reads this file.
+# =============================================================================
+
+domain:
+  id: your_domain_id            # e.g. fintech_dispute_triage, healthcare_prior_auth
+  name: "Your Domain Name"
+  description: >
+    One or two sentences describing the regulated operations / triage workflow
+    this harness is adapting to.
+
+ontology:
+  objects:
+    # List the core business entities (nouns) your agent reasons about.
+    - name: EntityOne
+      fields: [id_field, another_field, status]
+  relationships:
+    # Plain-English relationships between the objects above.
+    - "EntityOne belongs_to SomeOtherEntity"
+  business_rules:
+    # Human-readable rules. Cited by the semantic compiler, not executed directly.
+    - id: BR-001
+      description: "Describe the business rule in plain English."
+
+policy:
+  rbac:
+    roles:
+      # Each role lists the tool names it is permitted to invoke. The
+      # feedforward guard denies any tool call for a role/tool pair not listed
+      # here -- fail closed, not fail open.
+      - name: operator
+        allowed_tools: [lookup_record]
+      - name: senior_operator
+        allowed_tools: [lookup_record, approve_action, override_flag]
+  deprecation:
+    enforce: true
+    max_document_age_days: 365   # Documents older than this are excluded unless superseded=false
+
+routing:
+  system1:
+    rules:
+      # Deterministic System 1 rules, evaluated in order; first match wins.
+      # Conditions are boolean expressions over the fact sheet (dict of
+      # extracted/derived fields) -- see src/common/safe_eval.py for the
+      # supported (restricted) grammar.
+      - id: R1-example-auto-approve
+        condition: "amount <= 100 and risk_score < 0.1"
+        action: auto_approve
+    semantic_cache:
+      enabled: true
+      similarity_threshold: 0.92
+      max_entries: 2000
+  system2:
+    escalate_when:
+      # Any true condition here forces escalation to frontier reasoning.
+      - "risk_score >= 0.5"
+    provider: local_stub          # local_stub | litellm:<model-name>
+    max_retries: 2
+
+finops:
+  baseline_handling_minutes: 8.0            # Fully-manual handling time today
+  ai_assisted_handling_minutes: 5.5         # Handling time when an AI draft is accepted
+  loaded_cost_per_agent_minute_usd: 0.95    # Fully-loaded human cost per minute
+  monthly_volume: 10000                     # Expected monthly request volume
+  one_time_investment_usd: 300000           # Build + integration + compliance cost
+  payback_months: 4                         # Target payback window
+  variable_cost_per_request_usd: 0.03       # LLM + retrieval + retries + QA sampling
+  fixed_monthly_platform_cost_usd: 10000    # Hosting, eval suite, observability, governance
+  realization_rate: 0.6                     # Share of freed capacity converted to cash/contribution
+
+gates:
+  g1_business_value:
+    min_net_monthly_benefit_usd: 50000
+  g2_kpi_integrity:
+    max_acceptance_rate_without_qa: 0.97    # Above this, QA sampling becomes mandatory
+    min_qa_sample_rate: 0.05
+  g3_reliability:
+    max_fallback_rate: 0.40
+    min_system1_coverage: 0.5
+  g4_risk_compliance:
+    require_deprecation_filter: true
+    require_rbac_enforcement: true
+  g5_scale_readiness:
+    min_regression_pass_rate: 0.95

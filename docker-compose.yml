@@ -1,0 +1,31 @@
+services:
+  harness:
+    build: .
+    image: dual-brain-agent-harness:local
+    ports:
+      - "8080:8080"
+    environment:
+      - DOMAIN_CONFIG=configs/domain_insurance_claims.yaml
+      - LLM_PROVIDER=local_stub
+      - REDIS_URL=redis://redis:6379/0
+    depends_on:
+      - redis
+    volumes:
+      - ./reports:/app/reports
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+
+  sme-review:
+    build: .
+    image: dual-brain-agent-harness:local
+    command: ["python", "-m", "streamlit", "run", "evals/sme_review_app.py", "--server.address=0.0.0.0", "--server.port=8501"]
+    ports:
+      - "8501:8501"
+    environment:
+      - DOMAIN_CONFIG=configs/domain_insurance_claims.yaml
+    volumes:
+      - ./reports:/app/reports
+      - ./evals/data:/app/evals/data
